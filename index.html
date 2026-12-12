@@ -295,7 +295,7 @@ const DEFAULT_CONFIG={
 const S={
   db:null,user:null,me:{id:null,name:""},isMaster:false,canWrite:null,noDb:false,setup:false,authReady:false,authMode:"in",adminExists:false,importData:null,unsubs:[],auth:null,fs:null,
   loaded:{},ready:false,
-  config:mergeConfig({}),misses:[],events:[],adjust:[],picks:{},groups:[],group:"*",photos:{},notes:{},noteDirty:{},tEdit:false,trombiFilter:"all",mgGroup:"",joinSel:{},
+  config:mergeConfig({}),misses:[],events:[],adjust:[],apollo13:[],picks:{},groups:[],group:"*",photos:{},notes:{},noteDirty:{},tEdit:false,trombiFilter:"all",mgGroup:"",joinSel:{},
   missById:{},bonusByMiss:{},
   tab:"classement",openPlayer:null,f:{},confirm:null,
   draft:{picks:[],captain:null},draftFor:null,draftDirty:false,
@@ -369,6 +369,7 @@ const saveMisses=(list,msg)=>setDoc("game/misses",{list},msg);
 const saveEvents=(list,msg)=>setDoc("game/events",{list},msg);
 const saveGroups=(list,msg)=>setDoc("game/groups",{list},msg);
 const saveAdjust=(list,msg)=>setDoc("game/adjust",{list},msg);
+const saveApollo13=(list,msg)=>setDoc("game/apollo13",{list},msg);
 const savePick=(id,doc,msg)=>setDoc("picks/"+id,doc,msg);
 
 function derive(){
@@ -446,15 +447,27 @@ function effectiveTeam(doc){
   ev.forEach(e=>{const i=team.indexOf(e.from);if(i>=0){team[i]=e.to;if(cap===e.from)cap=e.to}});
   return {team,cap};
 }
-function scorePlayer(id){
+function isApolloZeroed(missId,grp){
+  if(!grp||grp==="*")return false;
+  return S.apollo13.some(x=>x.missId===missId&&x.groupId===grp);
+}
+function scorePlayer(id,grp){
+  const activeGrp=grp!==undefined?grp:(curGroup()||"*");
   const doc=S.picks[id]||{};const {team,cap}=effectiveTeam(doc);
   const pts=S.config.points;const pw=doc.powers||{};
   const lines=team.map(mid=>{
     const m=S.missById[mid];const st=m?m.status:"in";
-    const rankPts=pts[st]||0;let mult=1;
-    if(pw.penalty&&pw.penalty.miss===mid)mult=pw.penalty.result==="up"?2:pw.penalty.result==="down"?0.5:1;
-    const penPending=!!(pw.penalty&&pw.penalty.miss===mid&&!pw.penalty.result);const base=rankPts*mult;const bonus=S.bonusByMiss[mid]||0;const isCap=mid===cap;
-    return {mid,m,st,rankPts,mult,penPending,base,bonus,isCap,total:(base+bonus)*(isCap?2:1),pronos:(rankPts+bonus)*(isCap?2:1),penDelta:(base-rankPts)*(isCap?2:1),inPoints:rankPts>0};
+    const zeroed=isApolloZeroed(mid,activeGrp);
+    const rankPts=zeroed?0:(pts[st]||0);let mult=1;
+    if(!zeroed&&pw.penalty&&pw.penalty.miss===mid)mult=pw.penalty.result==="up"?2:pw.penalty.result==="down"?0.5:1;
+    const penPending=!zeroed&&!!(pw.penalty&&pw.penalty.miss===mid&&!pw.penalty.result);
+    const base=zeroed?0:rankPts*mult;
+    const bonus=zeroed?0:(S.bonusByMiss[mid]||0);
+    const isCap=mid===cap;
+    const total=zeroed?0:(base+bonus)*(isCap?2:1);
+    const pronos=zeroed?0:(rankPts+bonus)*(isCap?2:1);
+    const penDelta=zeroed?0:(base-rankPts)*(isCap?2:1);
+    return {mid,m,st,rankPts,mult,penPending,zeroed,base,bonus,isCap,total,pronos,penDelta,inPoints:rankPts>0};
   });
   const costs=[];["supersub","penalty","tellier"].forEach(k=>{if(pw[k])costs.push({k,label:POWER[k].name,cost:S.config.costs[k]||0})});
   const adj=S.adjust.filter(a=>a.playerId===id||(doc.claimedFrom&&a.playerId===doc.claimedFrom));
@@ -484,10 +497,13 @@ function compoHtml(sc){
   return `<ul class="compo">`+sc.lines.map(l=>{
     const name=l.m?l.m.label:"Miss retirée de la liste";
     const parts=[];
-    if(l.rankPts||l.mult!==1)parts.push(fmt(l.rankPts)+" pts"+(l.mult!==1?(l.mult===2?" ×2 (risque du métier réussi)":" ×½ (risque du métier raté)"):""));
-    if(l.penPending)parts.push("risque du métier : pile ou face à venir");
-    if(l.bonus)parts.push(sg(l.bonus)+" bonus");
-    if(l.isCap)parts.push("turbo miss ×2");
+    if(l.zeroed)parts.push("Apollo 13 : 0 pt dans ce groupe");
+    else{
+      if(l.rankPts||l.mult!==1)parts.push(fmt(l.rankPts)+" pts"+(l.mult!==1?(l.mult===2?" ×2 (risque du métier réussi)":" ×½ (risque du métier raté)"):""));
+      if(l.penPending)parts.push("risque du métier : pile ou face à venir");
+      if(l.bonus)parts.push(sg(l.bonus)+" bonus");
+      if(l.isCap)parts.push("turbo miss ×2");
+    }
     return `<li class="slot"><span class="shirt${l.isCap?" cap":""}" ${l.isCap?'title="Turbo Miss"':""}>${l.isCap?"T":esc(initial(name))}</span>
       <span class="who"><b>${esc(name)}</b>${l.m&&l.m.sub?`<small>${esc(l.m.sub)}</small>`:""}<small>${esc(parts.join(", ")||"Pas encore de points")}</small></span>
       <span class="side">${chip(l.st)}<span class="pts">${fmt(l.total)}</span></span></li>`;
@@ -582,7 +598,7 @@ function viewRanking(){
       ids.map(id=>{const n=(S.picks[id].picks||[]).length;return `<li><span>${esc(nameOf(id))}${id===S.me.id?'<span class="tag">toi</span>':""}</span><span class="chip ${n===5?"in":""}">${n===5?"équipe prête":n+"/5 Miss"}</span></li>`}).join("")+
       `</ul></div></section>`;
   }
-  const rows=ids.map(id=>Object.assign({id},scorePlayer(id)));
+  const rows=ids.map(id=>Object.assign({id},scorePlayer(id,g)));
   rows.sort((a,b)=>b.total-a.total||b.inPoints-a.inPoints||nameOf(a.id).localeCompare(nameOf(b.id),"fr"));
   let rank=0;
   rows.forEach((r,i)=>{
@@ -721,8 +737,8 @@ function viewRules(){
     <h3>Pouvoirs taquetiques</h3>
     <ul>${["supersub","penalty","tellier"].map(k=>`<li><b>${POWER[k].name}</b> (−${fmt(c.costs[k])} pts) : ${esc(POWER[k].desc)}</li>`).join("")}</ul>
     <p class="muted small">Chaque pouvoir s'utilise une seule fois par joueur, une fois les pronostics clos. La Turbo Miss suit une Miss échangée.</p>
-    <h3>Mi-temps</h3>
-    <p>À chaque coupure pub, une activité peut distribuer des points supplémentaires. Ils sont ajoutés par l'organisateur.</p>
+    <h3>Apollo 13</h3>
+    <p>L'organisateur peut déclencher un événement Apollo 13 sur une Miss dans un groupe donné : les points de cette Miss passent à 0 uniquement dans ce groupe.</p>
     <h3>Jeux</h3>
     <p>Lorsqu'elle est ouverte par l'organisateur, la section <b>Jeux</b> propose de remettre ${CHRONO_ITEMS.length} événements dans l'ordre chronologique (+${CHRONO_PTS_PER_ITEM} pts par élément à sa bonne place).</p>
     <h3>Points bonus</h3>
@@ -757,7 +773,7 @@ function viewDashboard(){
   const ids=viewIds();
   if(!ids.length)return gp+`<section class="card empty"><h2>Pas encore de joueurs</h2><p class="muted">Le dashboard se remplira dès que les équipes seront prêtes.</p></section>`;
   if(S.config.picksOpen&&!S.isMaster)return notice("Le dashboard s'ouvre au coup d'envoi. Tant que les pronostics sont ouverts, les équipes restent secrètes.");
-  const rows=ids.map(id=>Object.assign({id,name:nameOf(id)},scorePlayer(id)));
+  const rows=ids.map(id=>Object.assign({id,name:nameOf(id)},scorePlayer(id,g)));
   rows.sort((a,b)=>b.total-a.total||b.inPoints-a.inPoints||a.name.localeCompare(b.name,"fr"));
   const elim=st=>st==="r1"||st==="r2";
   const maxTot=Math.max(1,...rows.map(r=>r.total));
@@ -782,7 +798,10 @@ function viewDashboard(){
     <p class="legend"><span>✔ en lice ou placée</span><span>✕ éliminée</span></p></div></section>`;
 
   // Treemap
-  const pm={};S.misses.forEach(m=>{const v=(S.config.points[m.status]||0)+(S.bonusByMiss[m.id]||0);if(v>0)pm[m.id]={label:m.label,v}});
+  const pm={};S.misses.forEach(m=>{
+    const v=isApolloZeroed(m.id,g)?0:((S.config.points[m.status]||0)+(S.bonusByMiss[m.id]||0));
+    if(v>0)pm[m.id]={label:m.label,v};
+  });
   const items=Object.values(pm).sort((a,b)=>b.v-a.v);
   const tm=treemap(items,100,60);
   h+=`<section class="card"><h2>Points par Miss <small>rang + bonus</small></h2><div class="in">`+
@@ -987,7 +1006,7 @@ function viewMembers(){
 
 /* ---------- Régie (master) ---------- */
 function viewRegie(){
-  const c=S.config;const ids=Object.keys(S.picks);
+  const c=S.config;
   let h="";
   // Phase
   h+=`<section class="card"><h2>Phase du jeu</h2><div class="in">
@@ -1051,18 +1070,23 @@ function viewRegie(){
   if(recent.length)h+=`<ul class="list">`+recent.map(e=>{const m=S.missById[e.missId];return `<li><span class="who"><b>${esc(m?m.label:"Miss retirée")}</b><small>${esc(e.label)}</small></span><span><b>${sg(Number(e.points))}</b> <button class="btn danger sm" data-act="del-event" data-id="${esc(e.id)}">Annuler</button></span></li>`}).join("")+`</ul>`;
   h+=`<p class="muted small">Rappel : il faut 5 témoins minimum.</p></div></section>`;
 
-  // Mi-temps / ajustements
-  const pOpts=ids.map(id=>({v:id,l:nameOf(id)+(S.groups.length?" ("+groupNames(id)+")":"")}));
-  h+=`<section class="card"><h2>Mi-temps et ajustements <small>${S.adjust.length}</small></h2><div class="in">`;
-  if(!ids.length)h+=`<p class="muted">Aucun joueur pour l'instant.</p>`;
-  else{
-    h+=`<div class="row"><div class="field"><label>Joueur</label>${sel("adj_player",pOpts,pickVal("adj_player",pOpts))}</div>
-      <div class="field"><label>Activité</label>${sel("adj_cat",Object.keys(CAT_LABEL).map(k=>({v:k,l:CAT_LABEL[k]})),pickVal("adj_cat",Object.keys(CAT_LABEL).map(k=>({v:k}))))}</div>
-      <div class="field"><label for="al">Motif</label><input id="al" type="text" data-f="adj_label" placeholder="Quiz de culture générale" value="${esc(S.f.adj_label||"")}"></div>
-      <div class="field" style="flex:0 1 110px"><label for="ap">Points</label><input id="ap" type="number" step="any" data-f="adj_pts" placeholder="10" value="${esc(S.f.adj_pts||"")}"></div></div>
-      <button class="btn" data-act="add-adj">Ajouter</button>`;
+  // Apollo 13
+  const gOpts=S.groups.map(gr=>({v:gr.id,l:gr.name}));
+  h+=`<section class="card"><h2>Apollo 13 <small>${S.apollo13.length} actif${S.apollo13.length>1?"s":""}</small></h2><div class="in">
+    <p class="muted small">Met à <b>0 point</b> la Miss sélectionnée uniquement dans le groupe choisi.</p>`;
+  if(!S.misses.length||!gOpts.length){
+    h+=`<p class="muted">${!S.misses.length?"Ajoute d'abord des Miss.":"Crée d'abord un groupe."}</p>`;
+  }else{
+    h+=`<div class="row"><div class="field"><label>Miss</label>${sel("ap13_miss",mOpts,pickVal("ap13_miss",mOpts))}</div>
+      <div class="field"><label>Groupe</label>${sel("ap13_group",gOpts,pickVal("ap13_group",gOpts))}</div></div>
+      <button class="btn" data-act="add-ap13">Appliquer Apollo 13</button>`;
   }
-  if(S.adjust.length)h+=`<ul class="list">`+[...S.adjust].sort((a,b)=>(b.at||0)-(a.at||0)).map(a=>`<li><span class="who"><b>${esc(nameOf(a.playerId))}</b><small>${esc(CAT_LABEL[a.cat]||CAT_LABEL.autre)}${a.label?" : "+esc(a.label):""}</small></span><span><b class="${a.points<0?"neg":""}">${sg(Number(a.points))}</b> <button class="btn danger sm" data-act="del-adj" data-id="${esc(a.id)}">Retirer</button></span></li>`).join("")+`</ul>`;
+  if(S.apollo13.length){
+    h+=`<ul class="list">`+S.apollo13.map(x=>{
+      const m=S.missById[x.missId];
+      return `<li><span class="who"><b>${esc(m?m.label:"Miss retirée")}</b><small>Groupe : ${esc(groupName(x.groupId))} → 0 pt</small></span><button class="btn danger sm" data-act="del-ap13" data-id="${esc(x.id)}">Annuler</button></li>`;
+    }).join("")+`</ul>`;
+  }
   h+=`</div></section>`;
 
   // Réglages
@@ -1273,15 +1297,16 @@ async function act(a,el){
       break;
     }
     case "del-event":await saveEvents(S.events.filter(e=>e.id!==d.id),"Bonus annulé");break;
-    case "add-adj":{
-      const ids=Object.keys(S.picks).map(id=>({v:id}));
-      const playerId=pickVal("adj_player",ids);const pts=parseNum(S.f.adj_pts,NaN);const cat=pickVal("adj_cat",Object.keys(CAT_LABEL).map(k=>({v:k})));
-      if(!playerId||!isFinite(pts)){toast("Choisis un joueur et indique des points.",true);return}
-      const ok=await saveAdjust([...S.adjust,{id:uid(),playerId,label:(S.f.adj_label||"").trim(),cat,points:pts,at:Date.now()}],"Points ajoutés");
-      if(ok){S.f.adj_label="";S.f.adj_pts=""}
+    case "add-ap13":{
+      const mo=S.misses.map(m=>({v:m.id}));const go=S.groups.map(gr=>({v:gr.id}));
+      const missId=pickVal("ap13_miss",mo);const groupId=pickVal("ap13_group",go);
+      if(!missId||!groupId){toast("Choisis une Miss et un groupe.",true);return}
+      if(S.apollo13.some(x=>x.missId===missId&&x.groupId===groupId)){toast("Apollo 13 est déjà actif pour cette Miss dans ce groupe.",true);return}
+      const m=S.missById[missId];
+      await saveApollo13([...S.apollo13,{id:uid(),missId,groupId,at:Date.now()}],"Apollo 13 appliqué : "+(m?m.label:"Miss")+" à 0 pt dans « "+groupName(groupId)+" »");
       break;
     }
-    case "del-adj":await saveAdjust(S.adjust.filter(x=>x.id!==d.id),"Ajustement retiré");break;
+    case "del-ap13":await saveApollo13(S.apollo13.filter(x=>x.id!==d.id),"Apollo 13 annulé");break;
     case "edit-player":S.editTarget=d.id;S.draftFor=null;S.gameFor=null;S.tab="equipe";S.unlock=false;draw();window.scrollTo(0,0);break;
     case "add-manual":{
       const pseudo=(S.f.manual_name||"").trim();
@@ -1344,7 +1369,7 @@ async function act(a,el){
     case "export":{
       const docs={};
       docs["game/config"]=S.config;docs["game/misses"]={list:S.misses};docs["game/groups"]={list:S.groups};
-      docs["game/events"]={list:S.events};docs["game/adjust"]={list:S.adjust};
+      docs["game/events"]={list:S.events};docs["game/adjust"]={list:S.adjust};docs["game/apollo13"]={list:S.apollo13};
       Object.keys(S.picks).forEach(id=>{docs["picks/"+id]=S.picks[id]});
       Object.keys(S.photos).forEach(id=>{docs["photos/"+id]={img:S.photos[id]}});
       const blob=new Blob([JSON.stringify({docs},null,1)],{type:"application/json"});
@@ -1577,7 +1602,7 @@ $app.addEventListener("change",async e=>{
 });
 
 /* ============ Démarrage ============ */
-function markLoaded(k){S.loaded[k]=true;S.ready=["admin","config","misses","events","adjust","groups","picks"].every(x=>S.loaded[x])}
+function markLoaded(k){S.loaded[k]=true;S.ready=["admin","config","misses","events","adjust","apollo13","groups","picks"].every(x=>S.loaded[x])}
 function stopListeners(){S.unsubs.forEach(f=>{try{f()}catch(e){}});S.unsubs=[]}
 function startListeners(uid){
   const onErr=e=>{toast(e&&e.code==="permission-denied"?"Accès refusé : vérifie les règles Firestore.":"Connexion interrompue, recharge la page.",true)};
@@ -1588,6 +1613,7 @@ function startListeners(uid){
   watch("game/misses","misses",d=>{S.misses=(d&&d.list)||[]});
   watch("game/events","events",d=>{S.events=(d&&d.list)||[]});
   watch("game/adjust","adjust",d=>{S.adjust=(d&&d.list)||[]});
+  watch("game/apollo13","apollo13",d=>{S.apollo13=(d&&d.list)||[]});
   watch("game/groups","groups",d=>{S.groups=(d&&d.list)||[]});
   add(S.db.collection("photos").onSnapshot(snap=>{
     const ph={};snap.docs.forEach(x=>{if(x.exists){const d=x.data();if(d&&d.img)ph[x.id]=d.img}});
