@@ -840,13 +840,14 @@ function viewDashboard(){
     rows.map(r=>`<div class="br"><span class="bl">${esc(r.name)}</span><span class="bt"><i style="width:${Math.max(0,r.total)/maxTot*100}%;background:var(--gold)"></i></span><b class="bv ${r.total<0?"neg":""}">${fmt(r.total)}</b></div>`).join("")+`</div></section>`;
 
   // Tableau des scores
-  const catKeys=["quizz","tour"].concat(["chapron","autre"].filter(c=>rows.some(r=>r.cats[c]!==undefined)));
+  const catKeys=["quizz"].concat(["chapron","autre"].filter(c=>rows.some(r=>r.cats[c]!==undefined)));
   const hasGameCol=rows.some(r=>r.game&&r.game.validated);
-  const usedPow=r=>r.costs.length>0;
-  h+=`<section class="card"><h2>Détail des scores</h2><div class="in"><div class="scroll"><table class="dtab"><tr><th>Joueur</th><th>Pronos</th>${catKeys.map(c=>`<th>${esc(CAT_LABEL[c])}</th>`).join("")}${hasGameCol?`<th>Jeux</th>`:""}<th>Taquetiques</th><th>Total</th></tr>`+
+  const hasTaqCol=rows.some(r=>r.costs.length>0);
+  h+=`<section class="card"><h2>Détail des scores</h2><div class="in"><div class="scroll"><table class="dtab"><tr><th>Joueur</th><th>Pronos</th>${catKeys.map(c=>`<th>${esc(CAT_LABEL[c])}</th>`).join("")}${hasGameCol?`<th>Jeux</th>`:""}${hasTaqCol?`<th>Taquetiques</th>`:""}<th>Total</th></tr>`+
     rows.map(r=>{const pct=Math.max(0,r.total)/maxTot*100;
       const gCell=hasGameCol?`<td>${r.game&&r.game.validated?fmt(r.game.points):""}</td>`:"";
-      return `<tr><td><b>${esc(r.name)}</b></td><td>${fmt(r.pronos)}</td>${catKeys.map(c=>`<td>${r.cats[c]===undefined?"":fmt(r.cats[c])}</td>`).join("")}${gCell}<td class="${r.taq<0?"neg":""}">${usedPow(r)?fmt(r.taq):""}</td><td class="tot" style="background:linear-gradient(90deg,var(--gold-bg) ${pct}%,transparent ${pct}%)">${fmt(r.total)}</td></tr>`}).join("")+
+      const tCell=hasTaqCol?`<td class="${r.taq<0?"neg":""}">${r.costs.length>0?fmt(r.taq):""}</td>`:"";
+      return `<tr><td><b>${esc(r.name)}</b></td><td>${fmt(r.pronos)}</td>${catKeys.map(c=>`<td>${r.cats[c]===undefined?"":fmt(r.cats[c])}</td>`).join("")}${gCell}${tCell}<td class="tot" style="background:linear-gradient(90deg,var(--gold-bg) ${pct}%,transparent ${pct}%)">${fmt(r.total)}</td></tr>`}).join("")+
     `</table></div></div></section>`;
   return h;
 }
@@ -1216,36 +1217,30 @@ async function act(a,el){
     case "toggle":{
       const tid=targetId();ensureDraft(tid);
       const p=S.draft.picks;const i=p.indexOf(d.id);
-      let msg="";
       if(i>=0){
         p.splice(i,1);
         if(S.draft.captain===d.id)S.draft.captain=null;
-        msg="Retirée ("+p.length+"/5)";
       }else if(p.length<5){
         p.push(d.id);
-        msg=p.length===5?"Équipe enregistrée (5/5)":"Ajoutée ("+p.length+"/5)";
       }else{toast("5 Miss maximum. Retire-en une d'abord.",true);return}
       S.draftDirty=true;draw();
-      await autoSaveDraft(tid,msg);
+      await autoSaveDraft(tid,"modification enregistrée");
       break;
     }
     case "trombi-toggle":{
       const tid=targetId();const doc=S.picks[tid];if(!doc)return;
       ensureDraft(tid);
       const p=S.draft.picks;const i=p.indexOf(d.id);
-      let msg="";
       if(i>=0){
         p.splice(i,1);
         if(S.draft.captain===d.id)S.draft.captain=null;
-        msg="Retirée de l'équipe ("+p.length+"/5)";
       }else if(p.length<5){
         p.push(d.id);
-        msg=p.length===5?"Équipe complète (5/5) enregistrée !":"Ajoutée à ton équipe ("+p.length+"/5)";
       }else{
         toast("Ton équipe a déjà 5 Miss. Retire-en une d'abord.",true);return;
       }
       S.draftDirty=true;draw();
-      await autoSaveDraft(tid,msg);
+      await autoSaveDraft(tid,"modification enregistrée");
       break;
     }
     case "cap":{
@@ -1254,7 +1249,7 @@ async function act(a,el){
       const on=S.draft.captain!==d.id;
       S.draft.captain=on?d.id:null;
       S.draftDirty=true;draw();
-      await autoSaveDraft(tid,on?"Turbo Miss enregistrée":"Turbo Miss retirée");
+      await autoSaveDraft(tid,"modification enregistrée");
       break;
     }
     case "game-move":{
