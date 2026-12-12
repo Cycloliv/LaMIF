@@ -372,6 +372,17 @@ const saveAdjust=(list,msg)=>setDoc("game/adjust",{list},msg);
 const saveApollo13=(list,msg)=>setDoc("game/apollo13",{list},msg);
 const savePick=(id,doc,msg)=>setDoc("picks/"+id,doc,msg);
 
+async function autoSaveDraft(tid,msg){
+  const doc=S.picks[tid];if(!doc)return false;
+  const picks=S.draft.picks.filter(id=>S.missById[id]);
+  const captain=picks.includes(S.draft.captain)?S.draft.captain:null;
+  S.draft.picks=[...picks];
+  S.draft.captain=captain;
+  const ok=await savePick(tid,Object.assign({},doc,{picks,captain,updatedAt:Date.now()}),msg);
+  if(ok){S.draftDirty=false;syncDraftFromDb()}
+  return ok;
+}
+
 function derive(){
   S.missById={};S.misses.forEach(m=>{S.missById[m.id]=m});
   S.bonusByMiss={};S.events.forEach(e=>{S.bonusByMiss[e.missId]=(S.bonusByMiss[e.missId]||0)+Number(e.points||0)});
@@ -666,18 +677,18 @@ function viewTeam(){
 function pickEditor(tid,doc){
   const d=S.draft;const list=[...S.misses].sort((a,b)=>a.label.localeCompare(b.label,"fr"));
   const n=d.picks.length;
-  let h=`<section class="card"><h2>${tid===S.me.id?"Mon équipe":"Équipe de "+esc(nameOf(tid))} <small>${n}/5 Miss</small></h2><div class="in">`;
+  let h=`<section class="card"><h2>${tid===S.me.id?"Mon équipe":"Équipe de "+esc(nameOf(tid))} <small>${n}/5 Miss · enregistré auto</small></h2><div class="in">`;
   if(!S.config.picksOpen)h+=notice("Les pronostics sont clos : tu modifies cette équipe en tant que master.");
   if(!list.length){
     h+=`<p class="muted">La liste des Miss n'a pas encore été publiée par l'organisateur. Reviens un peu plus tard.</p></div></section>`;return h;
   }
-  h+=`<p class="muted small">Choisis 5 Miss. Touche le <b>T</b> d'une Miss sélectionnée pour en faire ta Turbo Miss : ses points (et ses bonus) sont doublés.</p><div class="pickgrid">`;
+  h+=`<p class="muted small">Choisis 5 Miss (enregistrement automatique à chaque clic). Touche le <b>T</b> d'une Miss sélectionnée pour en faire ta Turbo Miss : ses points (et ses bonus) sont doublés.</p><div class="pickgrid">`;
   list.forEach(m=>{
     const on=d.picks.includes(m.id);
     h+=`<div class="pickwrap"><button class="pick ${on?"on":""}" data-act="toggle" data-id="${esc(m.id)}" aria-pressed="${on}"><span><b>${esc(m.label)}</b>${m.sub?`<small>${esc(m.sub)}</small>`:""}</span><span>${on?"✔":""}</span></button>
       <button class="capbtn ${d.captain===m.id?"on":""}" data-act="cap" data-id="${esc(m.id)}" ${on?"":"disabled"} aria-pressed="${d.captain===m.id}" title="Turbo Miss">T</button></div>`;
   });
-  h+=`</div><div class="row"><button class="btn" data-act="save-team" ${n===5?"":"disabled"}>Enregistrer l'équipe</button>${S.draftDirty?`<span class="muted small">Modifications non enregistrées</span>`:""}</div></div></section>`;
+  h+=`</div></div></section>`;
   return h;
 }
 
@@ -1203,49 +1214,47 @@ async function act(a,el){
       break;
     }
     case "toggle":{
+      const tid=targetId();ensureDraft(tid);
       const p=S.draft.picks;const i=p.indexOf(d.id);
-      if(i>=0){p.splice(i,1);if(S.draft.captain===d.id)S.draft.captain=null}
-      else if(p.length<5)p.push(d.id);
-      else{toast("5 Miss maximum. Retire-en une d'abord.",true);return}
-      S.draftDirty=true;draw();break;
+      let msg="";
+      if(i>=0){
+        p.splice(i,1);
+        if(S.draft.captain===d.id)S.draft.captain=null;
+        msg="Retirée ("+p.length+"/5)";
+      }else if(p.length<5){
+        p.push(d.id);
+        msg=p.length===5?"Équipe enregistrée (5/5)":"Ajoutée ("+p.length+"/5)";
+      }else{toast("5 Miss maximum. Retire-en une d'abord.",true);return}
+      S.draftDirty=true;draw();
+      await autoSaveDraft(tid,msg);
+      break;
     }
     case "trombi-toggle":{
       const tid=targetId();const doc=S.picks[tid];if(!doc)return;
       ensureDraft(tid);
       const p=S.draft.picks;const i=p.indexOf(d.id);
+      let msg="";
       if(i>=0){
         p.splice(i,1);
         if(S.draft.captain===d.id)S.draft.captain=null;
-        S.draftDirty=true;
-        toast("Retirée du brouillon ("+p.length+"/5)");
-        draw();
+        msg="Retirée de l'équipe ("+p.length+"/5)";
       }else if(p.length<5){
         p.push(d.id);
-        S.draftDirty=true;
-        if(p.length===5){
-          const picks=p.filter(id=>S.missById[id]);
-          const captain=picks.includes(S.draft.captain)?S.draft.captain:null;
-          const ok=await savePick(tid,Object.assign({},doc,{picks,captain,updatedAt:Date.now()}),"Équipe complète (5/5) enregistrée !");
-          if(ok){S.draftDirty=false;syncDraftFromDb()}
-        }else{
-          toast("Ajoutée à ton équipe ("+p.length+"/5)");
-        }
-        draw();
+        msg=p.length===5?"Équipe complète (5/5) enregistrée !":"Ajoutée à ton équipe ("+p.length+"/5)";
       }else{
-        toast("Ton équipe a déjà 5 Miss. Retire-en une d'abord.",true);
+        toast("Ton équipe a déjà 5 Miss. Retire-en une d'abord.",true);return;
       }
+      S.draftDirty=true;draw();
+      await autoSaveDraft(tid,msg);
       break;
     }
-    case "cap":
+    case "cap":{
+      const tid=targetId();ensureDraft(tid);
       if(!S.draft.picks.includes(d.id))return;
-      S.draft.captain=S.draft.captain===d.id?null:d.id;S.draftDirty=true;draw();break;
-    case "save-team":{
-      const tid=S.draftFor;const doc=S.picks[tid];if(!doc)return;
-      const picks=S.draft.picks.filter(id=>S.missById[id]);
-      if(picks.length!==5){toast("Il faut exactement 5 Miss.",true);return}
-      const captain=picks.includes(S.draft.captain)?S.draft.captain:null;
-      const ok=await savePick(tid,Object.assign({},doc,{picks,captain,updatedAt:Date.now()}),captain?"Équipe enregistrée":"Équipe enregistrée (sans Turbo Miss)");
-      if(ok){S.draftDirty=false;syncDraftFromDb();draw()}
+      const on=S.draft.captain!==d.id;
+      S.draft.captain=on?d.id:null;
+      S.draftDirty=true;draw();
+      await autoSaveDraft(tid,on?"Turbo Miss enregistrée":"Turbo Miss retirée");
       break;
     }
     case "game-move":{
