@@ -24,7 +24,6 @@
   --okbg:#0E3B3A; --kobg:#4A1B2E; --okc:#3DDC97; --koc:#FF6B7F; --blue:#7DB8FF;
   --star:rgba(255,255,255,.75); --nebula1:rgba(139,124,255,.20); --nebula2:rgba(61,214,245,.11);
   --shadow:0 10px 30px -14px rgba(0,0,0,.75);
-  box-sizing:border-box;
   padding-top:env(safe-area-inset-top,0px);
   padding-bottom:env(safe-area-inset-bottom,0px);
 }
@@ -462,7 +461,6 @@ function scorePlayer(id){
   const game=gameScoreOf(doc);
   const total=lines.reduce((a,l)=>a+l.total,0)-costs.reduce((a,c)=>a+c.cost,0)+adj.reduce((a,x)=>a+Number(x.points||0),0)+game.points;
   const cats={};adj.forEach(x=>{const c=CAT_LABEL[x.cat]?x.cat:"autre";cats[c]=(cats[c]||0)+Number(x.points||0)});
-  if(game.points>0)cats.autre=(cats.autre||0)+game.points;
   const pronos=lines.reduce((a,l)=>a+l.pronos,0);
   const taq=lines.reduce((a,l)=>a+l.penDelta,0)-costs.reduce((a,c)=>a+c.cost,0);
   return {lines,costs,adj,game,total,pronos,taq,cats,inPoints:lines.filter(l=>l.inPoints).length,cap};
@@ -813,10 +811,12 @@ function viewDashboard(){
 
   // Tableau des scores
   const catKeys=["quizz","tour"].concat(["chapron","autre"].filter(c=>rows.some(r=>r.cats[c]!==undefined)));
+  const hasGameCol=rows.some(r=>r.game&&r.game.validated);
   const usedPow=r=>r.costs.length>0;
-  h+=`<section class="card"><h2>Détail des scores</h2><div class="in"><div class="scroll"><table class="dtab"><tr><th>Joueur</th><th>Pronos</th>${catKeys.map(c=>`<th>${esc(CAT_LABEL[c])}</th>`).join("")}<th>Taquetiques</th><th>Total</th></tr>`+
+  h+=`<section class="card"><h2>Détail des scores</h2><div class="in"><div class="scroll"><table class="dtab"><tr><th>Joueur</th><th>Pronos</th>${catKeys.map(c=>`<th>${esc(CAT_LABEL[c])}</th>`).join("")}${hasGameCol?`<th>Jeux</th>`:""}<th>Taquetiques</th><th>Total</th></tr>`+
     rows.map(r=>{const pct=Math.max(0,r.total)/maxTot*100;
-      return `<tr><td><b>${esc(r.name)}</b></td><td>${fmt(r.pronos)}</td>${catKeys.map(c=>`<td>${r.cats[c]===undefined?"":fmt(r.cats[c])}</td>`).join("")}<td class="${r.taq<0?"neg":""}">${usedPow(r)?fmt(r.taq):""}</td><td class="tot" style="background:linear-gradient(90deg,var(--gold-bg) ${pct}%,transparent ${pct}%)">${fmt(r.total)}</td></tr>`}).join("")+
+      const gCell=hasGameCol?`<td>${r.game&&r.game.validated?fmt(r.game.points):""}</td>`:"";
+      return `<tr><td><b>${esc(r.name)}</b></td><td>${fmt(r.pronos)}</td>${catKeys.map(c=>`<td>${r.cats[c]===undefined?"":fmt(r.cats[c])}</td>`).join("")}${gCell}<td class="${r.taq<0?"neg":""}">${usedPow(r)?fmt(r.taq):""}</td><td class="tot" style="background:linear-gradient(90deg,var(--gold-bg) ${pct}%,transparent ${pct}%)">${fmt(r.total)}</td></tr>`}).join("")+
     `</table></div></div></section>`;
   return h;
 }
@@ -1290,4 +1290,338 @@ async function act(a,el){
       if(!go.length){toast("Crée d'abord un groupe dans la Régie.",true);return}
       const id="m_"+uid();
       const ok=await savePick(id,{pseudo,groups:[pickVal("manual_group",go)],picks:[],captain:null,powers:{},manual:true,joinedAt:Date.now()},"Joueur créé : saisis son équipe");
-      if(ok){S.f.manual_name="";S.editTarget=id;S.draftFor=null;S.gameFor=null;S.unlock=false;S.tab="equipe";draw();
+      if(ok){S.f.manual_name="";S.editTarget=id;S.draftFor=null;S.gameFor=null;S.unlock=false;S.tab="equipe";draw();window.scrollTo(0,0)}
+      break;
+    }
+    case "add-players":{
+      const go=S.groups.map(x=>({v:x.id}));
+      if(!go.length){toast("Crée d'abord un groupe.",true);return}
+      const group=pickVal("ap_group",go);
+      const names=(S.f.ap_names||"").split(/\n/).map(x=>x.trim().slice(0,24)).filter(Boolean).slice(0,40);
+      if(!names.length){toast("Écris au moins un prénom.",true);return}
+      let n=0;
+      for(const pseudo of names){
+        const ok=await savePick("m_"+uid(),{pseudo,groups:[group],picks:[],captain:null,powers:{},manual:true,joinedAt:Date.now()});
+        if(!ok)break;n++;
+      }
+      if(n){S.f.ap_names="";toast(n+" joueur"+(n>1?"s":"")+" ajouté"+(n>1?"s":"")+" à « "+groupName(group)+" »")}
+      break;
+    }
+    case "move-player":{
+      const go=S.groups.map(x=>({v:x.id}));if(!go.length)return;
+      const group=pickVal("ap_group",go);
+      const others=Object.keys(S.picks).filter(id=>!inGroup(id,group)).map(id=>({v:id}));
+      const id=pickVal("mv_player",others);const doc=S.picks[id];
+      if(!doc){toast("Choisis un joueur.",true);return}
+      const nd=Object.assign({},doc,{groups:[...pgs(id),group]});delete nd.group;
+      await savePick(id,nd,nameOf(id)+" est aussi dans « "+groupName(group)+" »");
+      break;
+    }
+    case "auth-mode":S.authMode=S.authMode==="up"?"in":"up";draw();break;
+    case "auth-submit":{
+      const email=(S.f.a_email||"").trim(),pass=S.f.a_pass||"";
+      if(!email||!pass){toast("Écris ton e-mail et ton mot de passe.",true);return}
+      try{
+        if(S.authMode==="up"){
+          const name=(S.f.a_name||"").trim();
+          if(!name){toast("Choisis un pseudo.",true);return}
+          const c=await S.auth.createUserWithEmailAndPassword(email,pass);
+          await c.user.updateProfile({displayName:name});
+          S.me.name=name;S.f.pseudo=name;
+        }else await S.auth.signInWithEmailAndPassword(email,pass);
+        S.f.a_pass="";
+      }catch(e){toast(AUTH_ERR[e.code]||"Connexion impossible, réessaie.",true)}
+      break;
+    }
+    case "auth-reset":{
+      const email=(S.f.a_email||"").trim();
+      if(!email){toast("Écris d'abord ton adresse e-mail.",true);return}
+      try{await S.auth.sendPasswordResetEmail(email);toast("E-mail envoyé : suis le lien pour choisir un nouveau mot de passe.")}
+      catch(e){toast(AUTH_ERR[e.code]||"Envoi impossible.",true)}
+      break;
+    }
+    case "logout":try{await S.auth.signOut()}catch(e){}break;
+    case "export":{
+      const docs={};
+      docs["game/config"]=S.config;docs["game/misses"]={list:S.misses};docs["game/groups"]={list:S.groups};
+      docs["game/events"]={list:S.events};docs["game/adjust"]={list:S.adjust};
+      Object.keys(S.picks).forEach(id=>{docs["picks/"+id]=S.picks[id]});
+      Object.keys(S.photos).forEach(id=>{docs["photos/"+id]={img:S.photos[id]}});
+      const blob=new Blob([JSON.stringify({docs},null,1)],{type:"application/json"});
+      const a=document.createElement("a");a.href=URL.createObjectURL(blob);
+      a.download="sauvegarde-mif-"+new Date().toISOString().slice(0,10)+".json";
+      document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+      toast("Sauvegarde téléchargée");
+      break;
+    }
+    case "t-edit":S.tEdit=!S.tEdit;draw();break;
+    case "trombi-filter":S.trombiFilter=d.f||"all";draw();break;
+    case "mg-group":S.mgGroup=d.g;S.confirm=null;draw();break;
+    case "mg-open":S.mgGroup=d.g;S.tab="membres";S.confirm=null;draw();window.scrollTo(0,0);break;
+    case "mg-add-existing":{
+      const g=S.mgGroup;if(!g)return;
+      const others=Object.keys(S.picks).filter(id=>!inGroup(id,g)).map(id=>({v:id}));
+      const id=pickVal("mg_existing",others);const doc=S.picks[id];
+      if(!doc){toast("Aucun joueur à ajouter.",true);return}
+      const nd=Object.assign({},doc,{groups:[...pgs(id),g]});delete nd.group;
+      await savePick(id,nd,nameOf(id)+" ajouté à « "+groupName(g)+" »");
+      break;
+    }
+    case "mg-add-new":{
+      const g=S.mgGroup;if(!g)return;
+      const names=(S.f.mg_names||"").split(/\n/).map(x=>x.trim().slice(0,24)).filter(Boolean).slice(0,40);
+      if(!names.length){toast("Écris au moins un prénom.",true);return}
+      let n=0;
+      for(const pseudo of names){
+        const ok=await savePick("m_"+uid(),{pseudo,groups:[g],picks:[],captain:null,powers:{},manual:true,joinedAt:Date.now()});
+        if(!ok)break;n++;
+      }
+      if(n){S.f.mg_names="";toast(n+" joueur"+(n>1?"s":"")+" ajouté"+(n>1?"s":"")+" à « "+groupName(g)+" »")}
+      break;
+    }
+    case "pen-set":{
+      const doc=S.picks[d.id];const pen=doc&&doc.powers&&doc.powers.penalty;if(!pen)return;
+      const result=pen.result===d.r?null:d.r;
+      await savePick(d.id,Object.assign({},doc,{powers:Object.assign({},doc.powers,{penalty:Object.assign({},pen,{result})})}),result?(result==="up"?"Risque du métier réussi : points ×2":"Risque du métier raté : points ×½"):"Résultat du risque du métier effacé");
+      break;
+    }
+    case "toggle-join-g":S.joinSel[d.g]=!S.joinSel[d.g];draw();break;
+    case "toggle-pg":{
+      const doc=S.picks[d.id];if(!doc)return;
+      const cur=pgs(d.id);const on=cur.includes(d.g);
+      const next=on?cur.filter(x=>x!==d.g):[...cur,d.g];
+      if(!S.isMaster&&!next.length){toast("Garde au moins un groupe.",true);return}
+      const nd=Object.assign({},doc,{groups:next});delete nd.group;
+      await savePick(d.id,nd,on?"Retiré de « "+groupName(d.g)+" »":"Ajouté à « "+groupName(d.g)+" »");
+      break;
+    }
+    case "open-sw":{
+      const el=document.querySelector("[data-f=sw_player]");const id=el&&el.value;
+      if(id&&S.picks[id]){S.editTarget=id===S.me.id?null:id;S.draftFor=null;S.gameFor=null;S.unlock=false;draw()}
+      break;
+    }
+    case "add-group":{
+      const name=(S.f.new_group||"").trim();
+      if(!name){toast("Donne un nom au groupe.",true);return}
+      const ok=await saveGroups([...S.groups,{id:"g"+uid(),name}],"Groupe créé");
+      if(ok)S.f.new_group="";
+      break;
+    }
+    case "save-cfg":{
+      const points={},costs={};
+      ["r1","r2","d4","d3","d2","d1","win"].forEach(k=>{points[k]=parseNum(S.f["cfg_p_"+k]!=null?S.f["cfg_p_"+k]:S.config.points[k],S.config.points[k])});
+      ["supersub","penalty","tellier"].forEach(k=>{costs[k]=parseNum(S.f["cfg_c_"+k]!=null?S.f["cfg_c_"+k]:S.config.costs[k],S.config.costs[k])});
+      const title=(S.f.cfg_title!=null?S.f.cfg_title:S.config.title).trim()||S.config.title;
+      const ok=await saveConfig({title,points:Object.assign({in:0},points),costs},"Réglages enregistrés");
+      if(ok){Object.keys(S.f).filter(k=>k.startsWith("cfg_")).forEach(k=>delete S.f[k])}
+      break;
+    }
+    case "add-bt":{
+      const label=(S.f.bt_label||"").trim();const pts=parseNum(S.f.bt_pts,NaN);
+      if(!label||!isFinite(pts)){toast("Indique un libellé et des points.",true);return}
+      const ok=await saveConfig({bonusTypes:[...S.config.bonusTypes,{id:uid(),label,points:pts}]},"Bonus ajouté");
+      if(ok){S.f.bt_label="";S.f.bt_pts=""}
+      break;
+    }
+  }
+}
+
+/* Boutons à double confirmation (data-key) */
+async function armed(key){
+  if(!twoStep(key))return;
+  const [k,arg]=[key.split(":")[0],key.slice(key.indexOf(":")+1)];
+  if(key==="phase:toggle"){await saveConfig({picksOpen:!S.config.picksOpen},S.config.picksOpen?"Pronostics clos : bon spectacle !":"Pronostics rouverts");return}
+  if(key==="bulk:apply"){
+    const mode=S.bulk.mode;const sel=S.bulk.sel;
+    const list=S.misses.map(m=>m.status==="in"&&!sel[m.id]?Object.assign({},m,{status:mode}):m);
+    const ok=await saveMisses(list,"Éliminations enregistrées");if(ok)S.bulk=null;draw();return;
+  }
+  if(k==="pw"){await usePower(arg);return}
+  if(k==="mr"){
+    const doc=S.picks[arg];const g=S.mgGroup;if(!doc||!g)return;
+    const nd=Object.assign({},doc,{groups:pgs(arg).filter(x=>x!==g)});delete nd.group;
+    await savePick(arg,nd,nameOf(arg)+" retiré de « "+groupName(g)+" »");return;
+  }
+  if(k==="imp"){
+    const docs=S.importData;if(!docs)return;let n=0;
+    for(const path of Object.keys(docs)){if(await setDoc(path,docs[path]))n++;else break}
+    S.importData=null;toast(n+" élément"+(n>1?"s":"")+" importé"+(n>1?"s":""));draw();return;
+  }
+  if(k==="dph"){
+    try{await S.db.doc("photos/"+arg).delete();toast("Photo retirée")}catch(e){toast(errMsg(e),true)}
+    return;
+  }
+  if(k==="dg"){await saveGroups(S.groups.filter(x=>x.id!==arg),"Groupe supprimé (ses joueurs passent en « Sans groupe »)");return}
+  if(k==="dm"){await saveMisses(S.misses.filter(m=>m.id!==arg),"Miss retirée");return}
+  if(k==="bt"){await saveConfig({bonusTypes:S.config.bonusTypes.filter(b=>b.id!==arg)},"Bonus retiré");return}
+  if(k==="rp"){const doc=S.picks[arg];if(doc)await savePick(arg,Object.assign({},doc,{powers:{}}),"Pouvoirs réinitialisés");return}
+  if(k==="dp"){
+    try{await S.db.doc("picks/"+arg).delete();toast("Joueur supprimé");if(S.editTarget===arg)S.editTarget=null}
+    catch(e){toast(errMsg(e),true)}
+    return;
+  }
+}
+async function usePower(k){
+  const tid=targetId();const doc=S.picks[tid];if(!doc)return;
+  if(S.config.picksOpen){toast("Les pouvoirs s'utilisent une fois les pronostics clos.",true);return}
+  const pw=Object.assign({},doc.powers||{});
+  if(pw[k]){toast("Ce pouvoir est déjà utilisé.",true);return}
+  const {team}=effectiveTeam(doc);const inTeam=new Set(team);
+  const alive=S.misses.filter(m=>m.status==="in");
+  const swapTargets=alive.filter(m=>!inTeam.has(m.id));
+  if(k==="supersub"){
+    const o1=missOpts(team.map(id=>S.missById[id]).filter(m=>m&&m.status==="in")),o2=missOpts(swapTargets);
+    const from=pickVal("ss_from",o1),to=pickVal("ss_to",o2);
+    if(!from||!to){toast("Choisis les deux Miss.",true);return}
+    pw.supersub={from,to,at:Date.now()};
+  }else if(k==="tellier"){
+    if(!S.config.tellierOpen){toast("Le Sylvie Tellier est fermé.",true);return}
+    const o1=missOpts(team.map(id=>S.missById[id]).filter(m=>m&&(m.status==="r1"||m.status==="r2"))),o2=missOpts(swapTargets);
+    const from=pickVal("tl_from",o1),to=pickVal("tl_to",o2);
+    if(!from||!to){toast("Choisis les deux Miss.",true);return}
+    pw.tellier={from,to,at:Date.now()};
+  }else if(k==="penalty"){
+    const o=missOpts(team.map(id=>S.missById[id]).filter(Boolean));
+    const miss=pickVal("pn_miss",o);if(!miss){toast("Choisis une Miss.",true);return}
+    pw.penalty={miss,result:null,at:Date.now()};
+  }
+  const ok=await savePick(tid,Object.assign({},doc,{powers:pw}),k==="penalty"?"Risque du métier enregistré : en attente du pile ou face":"Pouvoir utilisé");
+  if(ok)draw();
+}
+
+/* ============ Écouteurs ============ */
+document.addEventListener("click",e=>{
+  const root=e.target.closest("#app");if(!root)return;
+  const k=e.target.closest("[data-key]");
+  const b=k?null:e.target.closest("[data-act]");
+  if(!k&&!b)return;
+  const ae=document.activeElement;if(ae&&ae.blur&&ae!==document.body&&(ae.tagName==="INPUT"||ae.tagName==="TEXTAREA"))ae.blur();
+  if(k){armed(k.dataset.key);return}
+  act(b.dataset.act,b);
+});
+$app.addEventListener("dragstart",e=>{
+  const li=e.target.closest("[data-drag-idx]");if(!li)return;
+  S.dragIdx=Number(li.dataset.dragIdx);
+  if(e.dataTransfer){e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain",String(S.dragIdx))}
+});
+$app.addEventListener("dragover",e=>{
+  const li=e.target.closest("[data-drag-idx]");if(!li||S.dragIdx===null)return;
+  e.preventDefault();
+  document.querySelectorAll(".chrono-item.drag-over").forEach(el=>{if(el!==li)el.classList.remove("drag-over")});
+  li.classList.add("drag-over");
+});
+$app.addEventListener("drop",e=>{
+  const li=e.target.closest("[data-drag-idx]");if(!li||S.dragIdx===null)return;
+  e.preventDefault();
+  const toIdx=Number(li.dataset.dragIdx);const fromIdx=S.dragIdx;
+  S.dragIdx=null;
+  if(fromIdx!==toIdx&&fromIdx>=0&&toIdx>=0&&fromIdx<S.gameDraft.length&&toIdx<S.gameDraft.length){
+    const [moved]=S.gameDraft.splice(fromIdx,1);
+    S.gameDraft.splice(toIdx,0,moved);
+    S.gameDirty=true;
+  }
+  draw();
+});
+$app.addEventListener("dragend",()=>{S.dragIdx=null;draw()});
+$app.addEventListener("keydown",e=>{
+  const t=e.target;
+  if(e.key==="Enter"&&t.dataset&&t.dataset.f&&String(t.dataset.f).indexOf("a_")===0){e.preventDefault();const b=document.querySelector('[data-act="auth-submit"]');if(b)act("auth-submit",b)}
+});
+async function saveNotes(){
+  if(!S.me.id)return;
+  const ids=Object.keys(S.noteDirty);
+  const clean={};Object.keys(S.notes).forEach(k=>{const v=String(S.notes[k]||"").trim().slice(0,300);if(v)clean[k]=v});
+  const ok=await enq("notes",async()=>{
+    try{await S.db.doc("notes/"+S.me.id).set({notes:clean});return true}
+    catch(e){toast(S.isMaster?"Impossible d'enregistrer la note : mets à jour les règles Firestore (voir le guide).":"Impossible d'enregistrer ta note pour le moment.",true);return false}
+  });
+  if(ok){ids.forEach(id=>{if(String(S.notes[id]||"").trim()===String(clean[id]||""))delete S.noteDirty[id]});toast("Note enregistrée")}
+}
+$app.addEventListener("input",e=>{const t=e.target;if(t.dataset&&t.dataset.f)S.f[t.dataset.f]=t.value;if(t.dataset&&t.dataset.note){S.notes[t.dataset.note]=t.value;S.noteDirty[t.dataset.note]=true}});
+$app.addEventListener("change",async e=>{
+  const t=e.target;if(!t.dataset)return;
+  if(t.dataset.note){await saveNotes();return}
+  if(t.dataset.f)S.f[t.dataset.f]=t.value;
+  if(t.dataset.chg==="pw"){S.confirm=null;draw();return}
+  if(t.dataset.chg==="import"){
+    const f=t.files&&t.files[0];t.value="";if(!f)return;
+    try{
+      const j=JSON.parse(await f.text());const docs=j.docs||j;const ok={};
+      Object.keys(docs).forEach(k=>{if(/^(game|picks|photos)\/[A-Za-z0-9_.-]+$/.test(k)&&docs[k]&&typeof docs[k]==="object")ok[k]=docs[k]});
+      if(!Object.keys(ok).length){toast("Fichier non reconnu.",true);return}
+      S.importData=ok;S.confirm=null;draw();
+    }catch(e){toast("Fichier illisible.",true)}
+    return;
+  }
+  if(t.dataset.chg==="photo"){const f=t.files&&t.files[0];t.value="";if(f)await uploadPhoto(t.dataset.id,f);return}
+  if(t.dataset.chg==="photos-bulk"){const fs=[...(t.files||[])];t.value="";if(fs.length)await uploadBulk(fs);return}
+  if(t.dataset.chg==="ig"){
+    const h=parseIg(t.value);
+    if(h===null){toast("Compte Instagram invalide : écris un pseudo comme @nom ou colle le lien du profil.",true);draw();return}
+    await saveMisses(S.misses.map(m=>{if(m.id!==t.dataset.id)return m;const n=Object.assign({},m);if(h)n.ig=h;else delete n.ig;return n}),h?"Instagram enregistré":"Instagram retiré");return;
+  }
+  if(t.dataset.chg==="redraw"){draw();return}
+  if(t.dataset.chg==="gview"){S.group=t.value;S.openPlayer=null;draw();return}
+  if(t.dataset.chg==="gname"){
+    const nm=t.value.trim();if(!nm){draw();return}
+    await saveGroups(S.groups.map(x=>x.id===t.dataset.id?Object.assign({},x,{name:nm}):x),"Groupe renommé");return;
+  }
+  if(t.dataset.chg==="status"){
+    await saveMisses(S.misses.map(m=>m.id===t.dataset.id?Object.assign({},m,{status:t.value}):m),"Statut mis à jour");return;
+  }
+  if(t.dataset.chg==="btpts"){
+    const v=parseNum(t.value,NaN);if(!isFinite(v)){draw();return}
+    await saveConfig({bonusTypes:S.config.bonusTypes.map(b=>b.id===t.dataset.id?Object.assign({},b,{points:v}):b)},"Bonus mis à jour");return;
+  }
+  if(t.dataset.f&&t.tagName==="SELECT"){S.confirm=null}
+});
+
+/* ============ Démarrage ============ */
+function markLoaded(k){S.loaded[k]=true;S.ready=["admin","config","misses","events","adjust","groups","picks"].every(x=>S.loaded[x])}
+function stopListeners(){S.unsubs.forEach(f=>{try{f()}catch(e){}});S.unsubs=[]}
+function startListeners(uid){
+  const onErr=e=>{toast(e&&e.code==="permission-denied"?"Accès refusé : vérifie les règles Firestore.":"Connexion interrompue, recharge la page.",true)};
+  const add=u=>S.unsubs.push(u);
+  const watch=(path,key,fn)=>add(S.db.doc(path).onSnapshot(s=>{fn(s.exists?s.data():null);derive();markLoaded(key);schedule()},onErr));
+  watch("settings/admin","admin",d=>{S.adminExists=!!(d&&d.uid);S.isMaster=!!(d&&d.uid===uid)});
+  watch("game/config","config",d=>{S.config=mergeConfig(d||{})});
+  watch("game/misses","misses",d=>{S.misses=(d&&d.list)||[]});
+  watch("game/events","events",d=>{S.events=(d&&d.list)||[]});
+  watch("game/adjust","adjust",d=>{S.adjust=(d&&d.list)||[]});
+  watch("game/groups","groups",d=>{S.groups=(d&&d.list)||[]});
+  add(S.db.collection("photos").onSnapshot(snap=>{
+    const ph={};snap.docs.forEach(x=>{if(x.exists){const d=x.data();if(d&&d.img)ph[x.id]=d.img}});
+    S.photos=ph;schedule();
+  },()=>{}));
+  add(S.db.doc("notes/"+uid).onSnapshot(s=>{
+    const m=Object.assign({},(s.exists&&s.data().notes)||{});
+    Object.keys(S.noteDirty).forEach(id=>{m[id]=S.notes[id]});
+    S.notes=m;schedule();
+  },()=>{}));
+  add(S.db.collection("picks").onSnapshot(snap=>{
+    const p={};snap.docs.forEach(x=>{if(x.exists)p[x.id]=x.data()});
+    Object.keys(p).forEach(id=>{const c=p[id].claimedFrom;if(c&&p[c]&&p[c].manual)delete p[c]});
+    S.picks=p;syncDraftFromDb();syncGameDraftFromDb();derive();markLoaded("picks");schedule();
+  },onErr));
+}
+function onUser(u){
+  stopListeners();
+  S.authReady=true;S.loaded={};S.ready=false;S.picks={};S.isMaster=false;S.adminExists=false;
+  S.draftFor=null;S.gameFor=null;S.editTarget=null;S.tab="classement";S.openPlayer=null;S.notes={};S.noteDirty={};
+  if(!u){S.me={id:null,name:""};S.authMode="in";S.f.a_pass="";draw();return}
+  S.me={id:u.uid,name:u.displayName||String(u.email||"").split("@")[0]};
+  S.canWrite=true;S.db=S.fs;
+  startListeners(u.uid);draw();
+}
+function init(){
+  draw();
+  const cfg=window.FIREBASE_CONFIG;
+  if(!window.firebase||!cfg||!cfg.apiKey||/COLLE/i.test(cfg.apiKey)){S.setup=true;draw();return}
+  try{firebase.initializeApp(cfg);S.auth=firebase.auth();S.fs=firebase.firestore()}
+  catch(e){S.setup=true;draw();return}
+  S.auth.onAuthStateChanged(onUser);
+}
+init();
+</script>
+</body>
+</html>
